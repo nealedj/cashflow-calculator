@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="A private, in-browser UK retirement cash-flow planner: pensions, ISAs, GIAs, gilts, state pension, mortgage, stress testing and tax insights. All data stays in your browser.">
+  <title>Retirement Cashflow Planner</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+</head>
+<body>
+  <header class="app">
+    <h1>Retirement Cashflow Planner</h1>
+    <nav class="tabs" role="tablist"></nav>
+    <div class="header-actions"></div>
+  </header>
+
+  <main>
+    <div id="panel-plan" class="tab-panel" hidden></div>
+    <div id="panel-results" class="tab-panel" hidden></div>
+    <div id="panel-stress" class="tab-panel" hidden></div>
+    <div id="panel-insights" class="tab-panel" hidden></div>
+    <div id="panel-table" class="tab-panel" hidden></div>
+  </main>
+
+  <footer class="app">
+    <p>Everything you enter is stored only in this browser (localStorage) — nothing is sent anywhere.
+    This is a planning model, not financial, tax or investment advice. UK tax rules are simplified
+    (see the <a href="https://github.com/nealedj/cashflow-calculator#model-notes">model notes</a>) and will change over time.</p>
+  </footer>
+
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+
+  <script src="js/tax.js"></script>
+  <script src="js/model.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/stress.js"></script>
+  <script src="js/insights.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/ui.js"></script>
+</body>
+</html>
