@@ -83,6 +83,8 @@ const ENGINE = (() => {
       def,
       planTo: (+def.planToAge || 95) + planToDelta,
       dc: +def.dcBalance || 0,
+      dcInh: 0,        // DC inherited from a deceased partner: no 25% tax-free
+      salFactor: 1,    // cumulative salary growth (responds to realised inflation)
       isa: +def.isaBalance || 0,
       gia: +def.giaBalance || 0,
       giaBasis: Math.min(+def.giaCostBasis || 0, +def.giaBalance || 0),
@@ -106,17 +108,22 @@ const ENGINE = (() => {
     let lifetimeTax = 0, totalUnmet = 0, firstUnmetYear = null;
     const twoPeople = people.length === 2;
 
+    // Savings income keeps the ordinary rates until cfg.savingsRatesFrom
+    // (22/42/47 from April 2027), so the effective config varies by year.
+    let taxCfg = cfg;
     const personTax = (p) => {
-      const it = TAX.incomeTax(cfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
+      const it = TAX.incomeTax(taxCfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
       const totalIncome = p.inc.earned + p.inc.savings + p.inc.divs;
-      const ct = TAX.cgt(cfg, p.inc.gains, totalIncome, bandIdx);
-      return it.tax + ct;
+      const ct = TAX.cgt(taxCfg, p.inc.gains, totalIncome, bandIdx);
+      return it.tax + ct + p.inc.ni;
     };
 
     for (let t = 0; t < horizon; t++) {
       const year = startYear + t;
       const r = returnsFn(t, year);
       const infl = r.inflation;
+      taxCfg = year >= (+cfg.savingsRatesFrom || 0) ? cfg
+        : Object.assign({}, cfg, { savingsBasic: cfg.basicRate, savingsHigher: cfg.higherRate, savingsAdditional: cfg.additionalRate });
 
       const ages = people.map(p => (+p.def.age) + t);
       const alive = people.map((p, i) => ages[i] <= p.planTo);
@@ -124,13 +131,16 @@ const ENGINE = (() => {
       if (aliveN === 0) break;
 
       // On a death, transfer assets to the survivor (spouse exemption / APS).
+      // Inherited DC carries no 25% tax-free entitlement (post-75 death
+      // rules assumed); GIA cost basis is uplifted to market value at death.
       if (twoPeople) {
         for (let i = 0; i < 2; i++) {
           const p = people[i], q = people[1 - i];
           if (!alive[i] && p.transferred !== true && alive[1 - i]) {
-            q.dc += p.dc; q.isa += p.isa; q.gia += p.gia; q.giaBasis += p.giaBasis;
+            q.dcInh += p.dc + p.dcInh;
+            q.isa += p.isa; q.gia += p.gia; q.giaBasis += p.gia;
             q.cash += p.cash; q.gilts.push(...p.gilts);
-            p.dc = p.isa = p.gia = p.giaBasis = p.cash = 0; p.gilts = [];
+            p.dc = p.dcInh = p.isa = p.gia = p.giaBasis = p.cash = 0; p.gilts = [];
             p.transferred = true;
           }
         }
@@ -140,11 +150,12 @@ const ENGINE = (() => {
       let yearCash = 0;
 
       people.forEach((p, i) => {
-        p.inc = { earned: 0, savings: 0, divs: 0, gains: 0 };
+        p.inc = { earned: 0, savings: 0, divs: 0, gains: 0, ni: 0 };
         const rp = r;
 
         // investment growth on opening balances
         p.dc *= 1 + rp.pension;
+        p.dcInh *= 1 + rp.pension;
         p.isa *= 1 + rp.isa;
         const divs = alive[i] ? p.gia * (A.giaDividendYield / 100) : 0;
         p.gia = p.gia * (1 + rp.gia - A.giaDividendYield / 100) + divs; // dividends reinvested
@@ -159,12 +170,20 @@ const ENGINE = (() => {
         if (!alive[i]) return;
         const age = ages[i];
 
-        // salary + DC contributions while working
+        // salary + DC contributions while working. Salary grows at the
+        // assumed real rate over realised inflation, so stress-test paths
+        // move pay and prices together.
         if (age < +p.def.retireAge && p.def.salary > 0) {
-          const sal = (+p.def.salary) * Math.pow(1 + A.salaryGrowth / 100, t);
+          if (t > 0) p.salFactor *= 1 + (A.salaryGrowth - A.inflation) / 100 + infl;
+          const sal = (+p.def.salary) * p.salFactor;
           const contrib = sal * (+p.def.pensionContribPct || 0) / 100;
           const employer = sal * (+p.def.employerContribPct || 0) / 100;
           p.dc += contrib + employer;
+          // employee NI on gross pay (net-pay contributions don't reduce it),
+          // not payable from state pension age
+          const ni = age < (+p.def.statePension.startAge || 67)
+            ? TAX.nationalInsurance(cfg, sal, bandIdx) : 0;
+          p.inc.ni += ni;
           p.inc.earned += sal - contrib;   // net-pay arrangement
           yearCash += sal - contrib;
           income.salary += sal - contrib;
@@ -216,16 +235,17 @@ const ENGINE = (() => {
           for (const db of p.dbs) {
             const age = ages[i];
             const startAge = +db.def.startAge || 65;
-            if (!db.inPayment && age >= startAge) { db.inPayment = true; db.startT = t; }
+            if (!db.inPayment) {
+              if (age >= startAge) { db.inPayment = true; db.startT = t; }
+              else { db.amount *= 1 + infl; continue; } // deferred revaluation (CPI)
+            }
             const esc = (db.def.indexation || 'cpi') === 'cpi' ? infl
               : db.def.indexation === 'cpiMax2.5' ? Math.min(infl, 0.025)
               : db.def.indexation === 'cpiMax5' ? Math.min(infl, 0.05)
               : db.def.indexation === 'fixed' ? (+db.def.fixedRate || 0) / 100 : 0;
             if (t > 0 && t !== db.startT) db.amount *= 1 + Math.max(0, esc);
-            if (db.inPayment) {
-              const pay = db.amount * ((+db.def.survivorPct || 0) / 100);
-              if (pay > 0) { q.inc.earned += pay; yearCash += pay; income.db += pay; }
-            }
+            const pay = db.amount * ((+db.def.survivorPct || 0) / 100);
+            if (pay > 0) { q.inc.earned += pay; yearCash += pay; income.db += pay; }
           }
         }
       }
@@ -266,26 +286,31 @@ const ENGINE = (() => {
       const householdTax = () => people.reduce((s, p) => s + personTax(p), 0);
 
       /* Withdraw up to `grossCap` from a source so that the *net* addition
-         (cash received minus extra tax) approaches `netTarget`. */
+         (cash received minus extra tax) approaches `netTarget`. The person's
+         own pot is drawn first (25% tax-free per withdrawal, LSA-capped);
+         any inherited pot is fully taxable. */
       function drawDC(p, netTarget, grossCap) {
-        if (p.dc <= 0 || grossCap <= 0) return 0;
-        let gross = Math.min(netTarget, grossCap, p.dc);
+        const avail = p.dc + p.dcInh;
+        if (avail <= 0 || grossCap <= 0) return 0;
+        const tfOf = g => Math.min(Math.min(g, p.dc) * 0.25, p.lsaLeft);
+        let gross = Math.min(netTarget, grossCap, avail);
         for (let k = 0; k < 5; k++) {
           const before = householdTax();
-          const tf = Math.min(gross * 0.25, p.lsaLeft);
+          const tf = tfOf(gross);
           p.inc.earned += gross - tf;
           const delta = householdTax() - before;
           p.inc.earned -= gross - tf;
-          const next = Math.min(netTarget + delta, grossCap, p.dc);
+          const next = Math.min(netTarget + delta, grossCap, avail);
           if (Math.abs(next - gross) < 0.5) { gross = next; break; }
           gross = next;
         }
-        const tf = Math.min(gross * 0.25, p.lsaLeft);
+        const tf = tfOf(gross);
         const before = householdTax();
         p.inc.earned += gross - tf;
         const delta = householdTax() - before;
         p.lsaLeft -= tf; p.tfTaken += tf;
-        p.dc -= gross;
+        const fromOwn = Math.min(gross, p.dc);
+        p.dc -= fromOwn; p.dcInh -= gross - fromOwn;
         income.dcWithdrawal += gross;
         return gross - delta;
       }
@@ -348,25 +373,25 @@ const ENGINE = (() => {
         },
         dcToPA(p, targetNet, i) {
           if (ages[i] < (+p.def.dcAccessAge || 57)) return 0;
-          const it = TAX.incomeTax(cfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
+          const it = TAX.incomeTax(taxCfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
           const room = Math.max(0, it.pa - p.inc.earned);
           if (room <= 0) return 0;
-          const grossCap = p.lsaLeft > 0 ? room / 0.75 : room;
+          const grossCap = (p.lsaLeft > 0 && p.dc > 0) ? room / 0.75 : room;
           return drawDC(p, targetNet, grossCap);
         },
         dcToBasic(p, targetNet, i) {
           if (ages[i] < (+p.def.dcAccessAge || 57)) return 0;
-          const it = TAX.incomeTax(cfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
+          const it = TAX.incomeTax(taxCfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
           // savings + dividends stack above earned income, so leave room for
           // them below the higher-rate threshold too
           const room = Math.max(0, it.basicLimit - (p.inc.earned + p.inc.savings + p.inc.divs));
           if (room <= 0) return 0;
-          const grossCap = p.lsaLeft > 0 ? room / 0.75 : room;
+          const grossCap = (p.lsaLeft > 0 && p.dc > 0) ? room / 0.75 : room;
           return drawDC(p, targetNet, grossCap);
         },
         dcAll(p, targetNet, i) {
           if (ages[i] < (+p.def.dcAccessAge || 57)) return 0;
-          return drawDC(p, targetNet, p.dc);
+          return drawDC(p, targetNet, p.dc + p.dcInh);
         },
         giaInAllowance(p, targetNet) { return drawGIA(p, targetNet, true); },
         giaAll(p, targetNet) { return drawGIA(p, targetNet, false); },
@@ -398,7 +423,8 @@ const ENGINE = (() => {
         if (!alive[i]) return;
         const excess = p.cash - bufferShare;
         if (excess > 0) {
-          const toIsa = Math.min(excess, cfg.isaAllowance);
+          // ISA allowance assumed frozen until the band freeze ends, CPI after
+          const toIsa = Math.min(excess, cfg.isaAllowance * bandIdx);
           p.isa += toIsa; p.cash -= toIsa;
           const rest = p.cash - bufferShare;
           if (rest > 0) { p.gia += rest; p.giaBasis += rest; p.cash -= rest; }
@@ -415,24 +441,27 @@ const ENGINE = (() => {
         spending: { base: baseSpend, mortgage: mortPaid, events: eventExpense, total: need },
         unmet,
         balances: {
-          dc: people.reduce((s, p) => s + p.dc, 0),
+          dc: people.reduce((s, p) => s + p.dc + p.dcInh, 0),
           isa: people.reduce((s, p) => s + p.isa, 0),
           gia: people.reduce((s, p) => s + p.gia, 0),
           cash: people.reduce((s, p) => s + p.cash, 0),
           gilts: people.reduce((s, p) => s + p.gilts.reduce((g, x) => g + x.nominal, 0), 0),
         },
         mortgageBalance: mortBal,
-        perPerson: people.map((p, i) => ({
-          alive: alive[i], age: ages[i],
-          earned: p.inc.earned, savings: p.inc.savings, divs: p.inc.divs, gains: p.inc.gains,
-          tax: personTax(p),
-          pa: TAX.incomeTax(cfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx).pa,
-          basicLimit: TAX.incomeTax(cfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx).basicLimit,
-          dc: p.dc, isa: p.isa, gia: p.gia, cash: p.cash,
-          lsaLeft: p.lsaLeft, tfTaken: p.tfTaken,
-          contrib: p.yearContrib || 0,
-          retired: ages[i] >= +p.def.retireAge,
-        })),
+        perPerson: people.map((p, i) => {
+          const it = TAX.incomeTax(taxCfg, p.inc.earned, p.inc.savings, p.inc.divs, bandIdx);
+          const ct = TAX.cgt(taxCfg, p.inc.gains, p.inc.earned + p.inc.savings + p.inc.divs, bandIdx);
+          return {
+            alive: alive[i], age: ages[i],
+            earned: p.inc.earned, savings: p.inc.savings, divs: p.inc.divs, gains: p.inc.gains,
+            tax: it.tax + ct + p.inc.ni, ni: p.inc.ni,
+            pa: it.pa, basicLimit: it.basicLimit,
+            dc: p.dc + p.dcInh, isa: p.isa, gia: p.gia, cash: p.cash,
+            lsaLeft: p.lsaLeft, tfTaken: p.tfTaken,
+            contrib: p.yearContrib || 0,
+            retired: ages[i] >= +p.def.retireAge,
+          };
+        }),
       });
 
       // advance indices

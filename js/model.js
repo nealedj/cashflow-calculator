@@ -40,7 +40,8 @@ const MODEL = (() => {
         inflation: 2.5, inflationVol: 1.2,
         salaryGrowth: 3.0,
         statePensionGrowth: 2.5,        // triple-lock floor: SP grows at max(CPI, this)
-        bandsFrozenUntil: 2028,         // income-tax thresholds frozen, CPI-indexed after
+        bandsFrozenUntil: 2030,         // freeze extended to 2030/31 (Autumn Budget 2025);
+                                        // thresholds first rise the following year
         returns: {
           pension: { mean: 5.5, vol: 12 },
           isa:     { mean: 5.5, vol: 12 },
@@ -127,16 +128,21 @@ const MODEL = (() => {
   }
 
   function load() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const saved = JSON.parse(raw);
+      if (!Array.isArray(saved.people)) throw new Error('no people array');
       const state = merge(defaultState(), saved);
       // people need per-person defaults merged too
       state.people = saved.people.map(p => merge(defaultPerson(''), p));
       return state;
     } catch (e) {
       console.warn('Could not load saved plan:', e);
+      // keep the unreadable plan around rather than letting the next save
+      // overwrite it
+      if (raw) try { localStorage.setItem(STORAGE_KEY + '-backup', raw); } catch (e2) { /* ignore */ }
       return null;
     }
   }
