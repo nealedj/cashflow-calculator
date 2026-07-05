@@ -1,6 +1,7 @@
-/* UK tax engine (2025/26 figures, editable in Assumptions).
+/* UK tax engine (2026/27 figures, editable in Assumptions).
    All functions are pure; band thresholds are scaled by an index factor so
-   fiscal drag (frozen bands until 2028, CPI-indexed after) can be modelled. */
+   fiscal drag (frozen bands, CPI-indexed after the freeze ends) can be
+   modelled. */
 'use strict';
 
 const TAX = (() => {
@@ -11,17 +12,25 @@ const TAX = (() => {
     basicBand: 37700,           // width of basic-rate band above the PA
     additionalThreshold: 125140,
     basicRate: 20, higherRate: 40, additionalRate: 45,
+    // Savings income gets its own rates from April 2027 (Autumn Budget 2025:
+    // 22/42/47). Before savingsRatesFrom the ordinary rates apply.
+    savingsBasic: 22, savingsHigher: 42, savingsAdditional: 47,
+    savingsRatesFrom: 2027,
     psaBasic: 1000, psaHigher: 500, psaAdditional: 0,
     startingSavingsBand: 5000,  // 0% savings band eaten by non-savings income
     dividendAllowance: 500,
-    dividendBasic: 8.75, dividendHigher: 33.75, dividendAdditional: 39.35,
+    dividendBasic: 10.75, dividendHigher: 35.75, dividendAdditional: 39.35,
     cgtAllowance: 3000, cgtBasic: 18, cgtHigher: 24,
-    lumpSumAllowance: 268275,   // cap on 25% tax-free pension cash
+    lumpSumAllowance: 268275,   // cap on 25% tax-free pension cash (frozen in law)
     isaAllowance: 20000,
     pensionAnnualAllowance: 60000,
     dcMinAccessAge: 57,
     statePensionAge: 67,
-    fullNewStatePension: 11973, // £230.25/wk, 2025/26
+    fullNewStatePension: 12547.60, // £241.30/wk, 2026/27
+    // Employee (Class 1) NI on salary, payable below state pension age.
+    // Net-pay pension contributions do not reduce NICable pay.
+    niPrimaryThreshold: 12570, niUpperLimit: 50270,
+    niMainRate: 8, niUpperRate: 2,
   };
 
   /* Income tax on one person's year.
@@ -60,21 +69,23 @@ const TAX = (() => {
                           ns.atHigher * cfg.higherRate / 100 +
                           ns.atAddl * cfg.additionalRate / 100;
 
-    // Savings: starting rate band (0%) to the extent non-savings income is
-    // below PA + £5,000, then the personal savings allowance, then band rates.
-    const startingBand = Math.max(0, (pa + cfg.startingSavingsBand * idx) - earned);
+    // Savings: starting rate band (0%) covers the first £5,000 of taxable
+    // income above the PA, reduced by taxable non-savings income; then the
+    // personal savings allowance, then band rates. (The slices in `sv`
+    // already exclude income covered by the PA.)
+    const startingBand = Math.max(0, cfg.startingSavingsBand * idx - Math.max(0, earned - pa));
     const inAdditional = totalIncome > higherLimit;
     const inHigher = !inAdditional && totalIncome > basicLimit;
-    const psa = (inAdditional ? cfg.psaAdditional : inHigher ? cfg.psaHigher : cfg.psaBasic);
+    const psa = (inAdditional ? cfg.psaAdditional : inHigher ? cfg.psaHigher : cfg.psaBasic) * idx;
     let svTaxable = { atBasic: sv.atBasic, atHigher: sv.atHigher, atAddl: sv.atAddl };
     let exempt = startingBand + psa;
     for (const k of ['atBasic', 'atHigher', 'atAddl']) {
       const used = Math.min(svTaxable[k], exempt);
       svTaxable[k] -= used; exempt -= used;
     }
-    const savingsTax = svTaxable.atBasic * cfg.basicRate / 100 +
-                       svTaxable.atHigher * cfg.higherRate / 100 +
-                       svTaxable.atAddl * cfg.additionalRate / 100;
+    const savingsTax = svTaxable.atBasic * (cfg.savingsBasic ?? cfg.basicRate) / 100 +
+                       svTaxable.atHigher * (cfg.savingsHigher ?? cfg.higherRate) / 100 +
+                       svTaxable.atAddl * (cfg.savingsAdditional ?? cfg.additionalRate) / 100;
 
     // Dividends: allowance uses up band space at 0%.
     let dvTaxable = { atBasic: dv.atBasic, atHigher: dv.atHigher, atAddl: dv.atAddl };
@@ -109,7 +120,16 @@ const TAX = (() => {
     return atBasic * cfg.cgtBasic / 100 + (chargeable - atBasic) * cfg.cgtHigher / 100;
   }
 
-  return { DEFAULTS, incomeTax, cgt };
+  /* Employee (Class 1) NI on gross salary. Not payable from state pension
+     age; the caller applies that check. */
+  function nationalInsurance(cfg, salary, idx) {
+    const pt = cfg.niPrimaryThreshold * idx;
+    const uel = cfg.niUpperLimit * idx;
+    return Math.max(0, Math.min(salary, uel) - pt) * cfg.niMainRate / 100 +
+           Math.max(0, salary - uel) * cfg.niUpperRate / 100;
+  }
+
+  return { DEFAULTS, incomeTax, cgt, nationalInsurance };
 })();
 
 if (typeof module !== 'undefined') module.exports = TAX;

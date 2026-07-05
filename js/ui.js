@@ -300,7 +300,7 @@
         ),
       ),
       h('details', { class: 'adv' },
-        h('summary', null, 'Tax settings (2025/26 defaults)'),
+        h('summary', null, 'Tax settings (2026/27 defaults)'),
         h('div', { class: 'grid2' },
           h('div', null,
             numField('Personal allowance (£)', 'assumptions.tax.personalAllowance'),
@@ -315,6 +315,10 @@
             numField('Pension annual allowance (£)', 'assumptions.tax.pensionAnnualAllowance'),
             numField('Minimum pension access age', 'assumptions.tax.dcMinAccessAge', { step: 1 }),
             numField('Tax bands frozen until (year)', 'assumptions.bandsFrozenUntil', { step: 1 }),
+            numField('Savings tax rates apply from (year)', 'assumptions.tax.savingsRatesFrom', { step: 1 }),
+            numField('Savings tax: basic rate (%)', 'assumptions.tax.savingsBasic'),
+            numField('Savings tax: higher rate (%)', 'assumptions.tax.savingsHigher'),
+            numField('Savings tax: additional rate (%)', 'assumptions.tax.savingsAdditional'),
             state.people.map((p, i) => numField(`${p.name}: pension access age`, `people.${i}.dcAccessAge`, { step: 1 })),
           ),
         ),
@@ -348,7 +352,7 @@
         ? tile('Plan status', 'Works ✓', { good: true, sub: 'spending fully funded on central assumptions' })
         : tile('Plan status', 'Shortfall ✕', { bad: true, sub: `money runs short from ${B.summary.firstUnmetYear}` }),
       tile('Wealth at end of plan', fmtM(B.summary.finalWealthReal), { sub: `in today's money, ${B.summary.endYear}` }),
-      tile('Lifetime tax', fmtM(B.summary.lifetimeTax), { sub: 'income tax + CGT, nominal' }),
+      tile('Lifetime tax', fmtM(B.summary.lifetimeTax), { sub: 'income tax, NI + CGT, nominal' }),
       state.household.mortgage.include
         ? tile('Mortgage paid off', B.summary.mortgagePayoffYear ?? 'never', { sub: 'with planned overpayments' }) : '',
       tile('Stress-test success', results.mc ? Math.round(results.mc.successRate * 100) + '%' : '…',

@@ -142,7 +142,7 @@ const INSIGHTS = (() => {
     state.people.forEach(p => {
       if (!p.statePension.include) {
         add('warning', `${p.name}: no state pension in the plan`,
-          'The full new state pension is worth about £12,000 a year. Check your forecast and National Insurance record at gov.uk/check-state-pension — voluntary contributions to fill gaps are usually excellent value.');
+          'The full new state pension is worth about £12,500 a year. Check your forecast and National Insurance record at gov.uk/check-state-pension — voluntary contributions to fill gaps are usually excellent value.');
       } else if ((+p.statePension.amount || 0) < cfg.fullNewStatePension * 0.95) {
         add('info', `${p.name}: state pension below the full rate`,
           'You have entered less than the full new state pension. If the shortfall is due to National Insurance gaps, voluntary Class 3 contributions may top it up cheaply — check gov.uk/check-state-pension.');
